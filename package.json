@@ -1,0 +1,22 @@
+{
+  "name": "voltcurve-ev-math",
+  "version": "1.0.0",
+  "description": "Deterministic TypeScript math library for US EV charging cost, Level 1/2/DC Fast charge time, grid-to-battery losses, cold-weather impact, and gas savings.",
+  "type": "module",
+  "main": "./src/evMath.ts",
+  "homepage": "https://voltcurve.com",
+  "license": "MIT",
+  "keywords": [
+    "ev",
+    "electric-vehicle",
+    "ev-charging",
+    "epa",
+    "eia",
+    "energy",
+    "calculator",
+    "typescript"
+  ],
+  "scripts": {
+    "test": "node --experimental-strip-types --test src/evMath.test.ts"
+  }
+}

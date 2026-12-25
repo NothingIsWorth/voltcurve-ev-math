@@ -1,0 +1,522 @@
+/**
+ * Single Source of Truth EV Charging Cost, Time & Gas Savings Engineering Engine.
+ *
+ * Physics & Standards:
+ * - Level 1 (120V / 12A continuous = 1.44 kW): eta = 0.80 (20% grid-to-battery loss)
+ * - Level 2 (240V / 16A-80A = 3.84-19.2 kW):   eta = 0.90 (10% grid-to-battery loss)
+ * - DC Fast Charging (50-350 kW):              eta = 0.93 (7% energy conversion loss) + 80-100% CV taper
+ * - Cold Weather Mode:
+ *     normal (68°F / 20°C): 1.00x consumption
+ *     cold   (32°F /  0°C): 1.22x consumption (~18% range drop)
+ *     severe (14°F / -10°C): 1.38x consumption (~28% range drop)
+ */
+
+export type WeatherMode = 'normal' | 'cold' | 'severe';
+export type ChargerLevel = 'l1' | 'l2' | 'dc';
+
+export interface VehicleSpec {
+  slug: string;
+  rank: number;
+  top12: boolean;
+  year: number;
+  make: string;
+  model: string;
+  fullName: string;
+  shortName: string;
+  bodyClass: string;
+  epaVehicleClass: string;
+  drivetrain: string;
+  epaId: string | null;
+  usableBatteryKwh: number;
+  grossBatteryKwh: number;
+  epaCombKwhPer100Mi: number;
+  epaMpge: number;
+  epaRangeMi: number;
+  epaRangeCityMi: number;
+  epaRangeHwyMi: number;
+  epaCharge240Hours: number;
+  maxAcKw: number;
+  maxDcKw: number;
+  dc10To80Min: number;
+  connectorType: string;
+  voltageArch: string;
+  gasRival: {
+    name: string;
+    mpg: number;
+  };
+}
+
+export interface StateRate {
+  code: string;
+  slug: string;
+  name: string;
+  padd: string;
+  top10: boolean;
+  electricityCents: number;
+  electricityDollarsPerKwh: number;
+  gasPricePerGallon: number;
+  touOffPeakCents: number;
+  touOffPeakDollarsPerKwh: number;
+  touNote: string;
+  costRank: number;
+  vsUsAvgCents: number;
+  vsUsAvgPct: number;
+}
+
+export const CHARGING_EFFICIENCY: Record<ChargerLevel, number> = {
+  l1: 0.80,
+  l2: 0.90,
+  dc: 0.93,
+};
+
+export const WEATHER_MULTIPLIERS: Record<
+  WeatherMode,
+  { multiplier: number; label: string; tempLabel: string; rangeLossPct: number }
+> = {
+  normal: { multiplier: 1.0, label: 'Mild', tempLabel: '68°F / 20°C', rangeLossPct: 0 },
+  cold: { multiplier: 1.22, label: 'Freezing', tempLabel: '32°F / 0°C', rangeLossPct: 18 },
+  severe: { multiplier: 1.38, label: 'Severe Winter', tempLabel: '14°F / -10°C', rangeLossPct: 28 },
+};
+
+export const DEFAULT_DC_FAST_RATE_DOLLARS = 0.44;
+export const DEFAULT_ANNUAL_MILES = 13500; // US FHWA average annual miles per driver
+
+export interface EvsePreset {
+  id: string;
+  label: string;
+  shortLabel: string;
+  level: ChargerLevel;
+  voltage: number;
+  amps: number;
+  powerKw: number;
+  breakerAmps: number | null;
+  outletOrWiring: string;
+}
+
+export const EVSE_PRESETS: EvsePreset[] = [
+  {
+    id: 'l1-12a',
+    label: 'Level 1 — Standard Wall Outlet (120V / 12A · 1.44 kW)',
+    shortLabel: 'Level 1 (1.4 kW)',
+    level: 'l1',
+    voltage: 120,
+    amps: 12,
+    powerKw: 1.44,
+    breakerAmps: 15,
+    outletOrWiring: 'Standard NEMA 5-15 household outlet',
+  },
+  {
+    id: 'l2-32a',
+    label: 'Level 2 — 32A Home Charger (240V · 7.7 kW)',
+    shortLabel: 'Level 2 · 32A (7.7 kW)',
+    level: 'l2',
+    voltage: 240,
+    amps: 32,
+    powerKw: 7.68,
+    breakerAmps: 40,
+    outletOrWiring: '40A circuit breaker (NEMA 14-50 or hardwired)',
+  },
+  {
+    id: 'l2-40a',
+    label: 'Level 2 — 40A Home Charger (240V · 9.6 kW)',
+    shortLabel: 'Level 2 · 40A (9.6 kW)',
+    level: 'l2',
+    voltage: 240,
+    amps: 40,
+    powerKw: 9.6,
+    breakerAmps: 50,
+    outletOrWiring: '50A circuit breaker (NEMA 14-50 plug-in or hardwired)',
+  },
+  {
+    id: 'l2-48a',
+    label: 'Level 2 — 48A Hardwired Charger (240V · 11.5 kW)',
+    shortLabel: 'Level 2 · 48A (11.5 kW)',
+    level: 'l2',
+    voltage: 240,
+    amps: 48,
+    powerKw: 11.52,
+    breakerAmps: 60,
+    outletOrWiring: '60A hardwired circuit breaker (NEC 125% rule)',
+  },
+  {
+    id: 'l2-80a',
+    label: 'Level 2 — 80A High-Power Charger (240V · 19.2 kW)',
+    shortLabel: 'Level 2 · 80A (19.2 kW)',
+    level: 'l2',
+    voltage: 240,
+    amps: 80,
+    powerKw: 19.2,
+    breakerAmps: 100,
+    outletOrWiring: '100A dedicated hardwired circuit',
+  },
+  {
+    id: 'dc-fast',
+    label: 'DC Fast Charger — Public Supercharger / CCS (150–350 kW)',
+    shortLabel: 'DC Fast (Public)',
+    level: 'dc',
+    voltage: 400,
+    amps: 500,
+    powerKw: 250,
+    breakerAmps: null,
+    outletOrWiring: 'Public DC fast charging station',
+  },
+];
+
+export interface ChargeSessionInput {
+  usableBatteryKwh: number;
+  startSocPct: number;
+  endSocPct: number;
+  level: ChargerLevel;
+  evsePowerKw: number;
+  vehicleMaxAcKw: number;
+  vehicleMaxDcKw?: number;
+  dc10To80Min?: number;
+  rateDollarsPerKwh: number;
+  epaRangeMi?: number;
+  weatherMode?: WeatherMode;
+}
+
+export interface ChargeSessionResult {
+  deltaSocFraction: number;
+  efficiency: number;
+  batteryKwhAdded: number;
+  gridKwhDrawn: number;
+  energyLostKwh: number;
+  effectivePowerKw: number;
+  isAcCappedByVehicle: boolean;
+  chargeHours: number;
+  chargeMinutes: number;
+  totalCostDollars: number;
+  milesAdded: number;
+  costPer100MiDollars: number;
+  taperApplied: boolean;
+  dcSegmentMinutes?: {
+    below10: number;
+    from10To80: number;
+    from80To90: number;
+    from90To100: number;
+  };
+}
+
+export interface AnnualComparisonInput {
+  epaCombKwhPer100Mi: number;
+  annualMiles: number;
+  homeRateDollarsPerKwh: number;
+  touRateDollarsPerKwh: number;
+  dcRateDollarsPerKwh?: number;
+  gasPricePerGallon: number;
+  rivalMpg: number;
+  weatherMode?: WeatherMode;
+}
+
+export interface AnnualComparisonResult {
+  weatherMultiplier: number;
+  effectiveKwhPer100Mi: number;
+  annualGridKwhL2: number;
+  annualGridKwhDc: number;
+  annualHomeL2Cost: number;
+  annualTouL2Cost: number;
+  annualDcFastCost: number;
+  annualGasCost: number;
+  annualSavingsHomeVsGas: number;
+  annualSavingsTouVsGas: number;
+  annualSavingsDcVsGas: number;
+  fiveYearHomeL2Cost: number;
+  fiveYearTouL2Cost: number;
+  fiveYearDcFastCost: number;
+  fiveYearGasCost: number;
+  fiveYearSavingsHomeVsGas: number;
+  fiveYearSavingsTouVsGas: number;
+  homeCostPer100Mi: number;
+  touCostPer100Mi: number;
+  dcCostPer100Mi: number;
+  gasCostPer100Mi: number;
+}
+
+export interface HomeChargerRecommendation {
+  recommendedAmps: number;
+  recommendedKw: number;
+  requiredBreakerAmps: number;
+  wiringType: string;
+  headline: string;
+  explanation: string;
+}
+
+export function clampSoc(pct: number): number {
+  if (!Number.isFinite(pct)) return 0;
+  return Math.max(0, Math.min(100, pct));
+}
+
+/**
+ * Exact grid energy drawn including grid-to-battery charging loss:
+ *   E_grid = (Usable_kWh * (SoC_target - SoC_start)) / eta
+ */
+export function calculateGridEnergyKwh(
+  usableBatteryKwh: number,
+  startSocPct: number,
+  endSocPct: number,
+  level: ChargerLevel
+): { batteryKwh: number; gridKwh: number; lossKwh: number; efficiency: number; deltaSoc: number } {
+  const s = clampSoc(startSocPct);
+  const e = Math.max(s, clampSoc(endSocPct));
+  const deltaSoc = (e - s) / 100;
+  const efficiency = CHARGING_EFFICIENCY[level];
+  const batteryKwh = usableBatteryKwh * deltaSoc;
+  const gridKwh = efficiency > 0 ? batteryKwh / efficiency : 0;
+  const lossKwh = gridKwh - batteryKwh;
+  return { batteryKwh, gridKwh, lossKwh, efficiency, deltaSoc };
+}
+
+/**
+ * Compute DC Fast charging time with realistic CV taper above 80% SoC.
+ * Anchored directly to the vehicle's official 10-80% DC fast charge time.
+ */
+export function calculateDcChargeMinutes(
+  usableBatteryKwh: number,
+  startSocPct: number,
+  endSocPct: number,
+  dc10To80Min: number,
+  stationMaxKw = 250,
+  vehicleMaxDcKw = 250
+): {
+  totalMinutes: number;
+  avgEffectiveKw: number;
+  taperApplied: boolean;
+  segments: { below10: number; from10To80: number; from80To90: number; from90To100: number };
+} {
+  const s = clampSoc(startSocPct);
+  const e = Math.max(s, clampSoc(endSocPct));
+  if (e <= s || usableBatteryKwh <= 0) {
+    return {
+      totalMinutes: 0,
+      avgEffectiveKw: 0,
+      taperApplied: false,
+      segments: { below10: 0, from10To80: 0, from80To90: 0, from90To100: 0 },
+    };
+  }
+
+  // Average battery-side power across 10->80% (70% of usable battery)
+  const kwh10To80 = usableBatteryKwh * 0.7;
+  const safe10To80Min = Math.max(10, dc10To80Min);
+  const oemPlateauKw = kwh10To80 / (safe10To80Min / 60);
+
+  // If the public DC charger itself is slower than the car's plateau (e.g. 50 kW station),
+  // cap plateau speed at stationMaxKw * eta_dc.
+  const stationCapBatteryKw = Math.max(20, Math.min(stationMaxKw, Math.max(vehicleMaxDcKw, stationMaxKw)) * CHARGING_EFFICIENCY.dc);
+  const plateauKw = Math.min(oemPlateauKw, stationCapBatteryKw);
+
+  const overlap = (a: number, b: number) => Math.max(0, Math.min(e, b) - Math.max(s, a)) / 100;
+
+  const seg0To10Frac = overlap(0, 10);
+  const seg10To80Frac = overlap(10, 80);
+  const seg80To90Frac = overlap(80, 90);
+  const seg90To100Frac = overlap(90, 100);
+
+  // Segment average speeds (battery-side kW)
+  const speed0To10 = plateauKw * 0.85;
+  const speed10To80 = plateauKw;
+  // Realistic lithium-ion CV taper above 80% SoC
+  const speed80To90 = Math.min(plateauKw * 0.38, 55);
+  const speed90To100 = Math.min(plateauKw * 0.17, 25);
+
+  const min0To10 = seg0To10Frac > 0 ? ((usableBatteryKwh * seg0To10Frac) / speed0To10) * 60 : 0;
+  const min10To80 = seg10To80Frac > 0 ? ((usableBatteryKwh * seg10To80Frac) / speed10To80) * 60 : 0;
+  const min80To90 = seg80To90Frac > 0 ? ((usableBatteryKwh * seg80To90Frac) / speed80To90) * 60 : 0;
+  const min90To100 = seg90To100Frac > 0 ? ((usableBatteryKwh * seg90To100Frac) / speed90To100) * 60 : 0;
+
+  const totalMinutes = min0To10 + min10To80 + min80To90 + min90To100;
+  const totalBattKwh = usableBatteryKwh * ((e - s) / 100);
+  const avgEffectiveKw = totalMinutes > 0 ? totalBattKwh / (totalMinutes / 60) : 0;
+
+  return {
+    totalMinutes,
+    avgEffectiveKw,
+    taperApplied: e > 80,
+    segments: {
+      below10: min0To10,
+      from10To80: min10To80,
+      from80To90: min80To90,
+      from90To100: min90To100,
+    },
+  };
+}
+
+/**
+ * Full charging session calculation for Level 1, Level 2, or DC Fast.
+ */
+export function calculateChargeSession(input: ChargeSessionInput): ChargeSessionResult {
+  const weatherMode: WeatherMode = input.weatherMode ?? 'normal';
+  const weatherMult = WEATHER_MULTIPLIERS[weatherMode].multiplier;
+  const { batteryKwh, gridKwh, lossKwh, efficiency, deltaSoc } = calculateGridEnergyKwh(
+    input.usableBatteryKwh,
+    input.startSocPct,
+    input.endSocPct,
+    input.level
+  );
+
+  let effectivePowerKw = 0;
+  let isAcCappedByVehicle = false;
+  let chargeHours = 0;
+  let chargeMinutes = 0;
+  let taperApplied = false;
+  let dcSegmentMinutes: ChargeSessionResult['dcSegmentMinutes'] = undefined;
+
+  if (input.level === 'dc') {
+    const dc = calculateDcChargeMinutes(
+      input.usableBatteryKwh,
+      input.startSocPct,
+      input.endSocPct,
+      input.dc10To80Min ?? 32,
+      input.evsePowerKw,
+      input.vehicleMaxDcKw ?? 200
+    );
+    chargeMinutes = dc.totalMinutes;
+    chargeHours = dc.totalMinutes / 60;
+    effectivePowerKw = dc.avgEffectiveKw;
+    taperApplied = dc.taperApplied;
+    dcSegmentMinutes = dc.segments;
+  } else {
+    // AC charging: P_effective = min(P_evse, P_vehicle_max_AC)
+    // t_AC = (Usable_kWh * deltaSoC) / (P_effective * eta)
+    effectivePowerKw = Math.min(input.evsePowerKw, input.vehicleMaxAcKw);
+    isAcCappedByVehicle = input.evsePowerKw > input.vehicleMaxAcKw + 0.05;
+    chargeHours = effectivePowerKw > 0 ? (input.usableBatteryKwh * deltaSoc) / (effectivePowerKw * efficiency) : 0;
+    chargeMinutes = chargeHours * 60;
+  }
+
+  const totalCostDollars = gridKwh * input.rateDollarsPerKwh;
+  const effectiveFullRangeMi = (input.epaRangeMi ?? 300) / weatherMult;
+  const milesAdded = effectiveFullRangeMi * deltaSoc;
+  const costPer100MiDollars = milesAdded > 0 ? (totalCostDollars / milesAdded) * 100 : 0;
+
+  return {
+    deltaSocFraction: deltaSoc,
+    efficiency,
+    batteryKwhAdded: batteryKwh,
+    gridKwhDrawn: gridKwh,
+    energyLostKwh: lossKwh,
+    effectivePowerKw,
+    isAcCappedByVehicle,
+    chargeHours,
+    chargeMinutes,
+    totalCostDollars,
+    milesAdded,
+    costPer100MiDollars,
+    taperApplied,
+    dcSegmentMinutes,
+  };
+}
+
+/**
+ * Calculate 1-year and 5-year EV (Home L2, Off-Peak TOU, DC Fast) vs Gas Rival costs.
+ *
+ * Annual EV Cost = (annualMiles / 100) * (effectiveKwhPer100Mi / eta) * kwhPrice
+ * Annual Gas Cost = (annualMiles / rivalMpg) * gasPrice
+ */
+export function calculateAnnualComparison(input: AnnualComparisonInput): AnnualComparisonResult {
+  const weatherMode: WeatherMode = input.weatherMode ?? 'normal';
+  const weatherMultiplier = WEATHER_MULTIPLIERS[weatherMode].multiplier;
+  const effectiveKwhPer100Mi = input.epaCombKwhPer100Mi * weatherMultiplier;
+
+  const dcRate = input.dcRateDollarsPerKwh ?? DEFAULT_DC_FAST_RATE_DOLLARS;
+  const annualGridKwhL2 = (input.annualMiles / 100) * (effectiveKwhPer100Mi / CHARGING_EFFICIENCY.l2);
+  const annualGridKwhDc = (input.annualMiles / 100) * (effectiveKwhPer100Mi / CHARGING_EFFICIENCY.dc);
+
+  const annualHomeL2Cost = annualGridKwhL2 * input.homeRateDollarsPerKwh;
+  const annualTouL2Cost = annualGridKwhL2 * input.touRateDollarsPerKwh;
+  const annualDcFastCost = annualGridKwhDc * dcRate;
+  const annualGasCost = input.rivalMpg > 0 ? (input.annualMiles / input.rivalMpg) * input.gasPricePerGallon : 0;
+
+  const annualSavingsHomeVsGas = annualGasCost - annualHomeL2Cost;
+  const annualSavingsTouVsGas = annualGasCost - annualTouL2Cost;
+  const annualSavingsDcVsGas = annualGasCost - annualDcFastCost;
+
+  const scale100 = input.annualMiles > 0 ? 100 / input.annualMiles : 0;
+
+  return {
+    weatherMultiplier,
+    effectiveKwhPer100Mi,
+    annualGridKwhL2,
+    annualGridKwhDc,
+    annualHomeL2Cost,
+    annualTouL2Cost,
+    annualDcFastCost,
+    annualGasCost,
+    annualSavingsHomeVsGas,
+    annualSavingsTouVsGas,
+    annualSavingsDcVsGas,
+    fiveYearHomeL2Cost: annualHomeL2Cost * 5,
+    fiveYearTouL2Cost: annualTouL2Cost * 5,
+    fiveYearDcFastCost: annualDcFastCost * 5,
+    fiveYearGasCost: annualGasCost * 5,
+    fiveYearSavingsHomeVsGas: annualSavingsHomeVsGas * 5,
+    fiveYearSavingsTouVsGas: annualSavingsTouVsGas * 5,
+    homeCostPer100Mi: annualHomeL2Cost * scale100,
+    touCostPer100Mi: annualTouL2Cost * scale100,
+    dcCostPer100Mi: annualDcFastCost * scale100,
+    gasCostPer100Mi: annualGasCost * scale100,
+  };
+}
+
+/**
+ * Match a vehicle's max onboard AC charger (kW) to the optimal NEC-compliant home EVSE & circuit breaker.
+ */
+export function recommendHomeCharger(vehicle: Pick<VehicleSpec, 'shortName' | 'maxAcKw' | 'usableBatteryKwh'>): HomeChargerRecommendation {
+  if (vehicle.maxAcKw >= 18.0) {
+    return {
+      recommendedAmps: 80,
+      recommendedKw: 19.2,
+      requiredBreakerAmps: 100,
+      wiringType: 'Hardwired 100A circuit (or 48A on 60A circuit for budget installs)',
+      headline: '80A Hardwired (19.2 kW) — or 48A (11.5 kW) Value Option',
+      explanation: `The ${vehicle.shortName} supports up to ${vehicle.maxAcKw.toFixed(1)} kW AC charging. An 80A hardwired station on a 100A breaker unlocks peak overnight recharge speed for its ${vehicle.usableBatteryKwh.toFixed(0)} kWh battery, while a 48A charger on a 60A breaker remains sufficient for daily commuting.`,
+    };
+  }
+  if (vehicle.maxAcKw >= 10.5) {
+    return {
+      recommendedAmps: 48,
+      recommendedKw: 11.5,
+      requiredBreakerAmps: 60,
+      wiringType: 'Hardwired 60A circuit (NEC 125% continuous load rule)',
+      headline: '48A Hardwired Level 2 Charger (11.5 kW on 60A Breaker)',
+      explanation: `With a ${vehicle.maxAcKw.toFixed(1)} kW onboard AC charger, a 48A hardwired EVSE on a 60A circuit hits 100% of the ${vehicle.shortName}'s AC capability. If you already have a NEMA 14-50 outlet on a 50A breaker, a 40A plug-in charger (9.6 kW) is the NEC-compliant plug-in maximum.`,
+    };
+  }
+  if (vehicle.maxAcKw >= 9.0) {
+    return {
+      recommendedAmps: 40,
+      recommendedKw: 9.6,
+      requiredBreakerAmps: 50,
+      wiringType: '50A circuit (NEMA 14-50 outlet or hardwired)',
+      headline: '40A Level 2 Charger (9.6 kW on 50A Breaker)',
+      explanation: `The ${vehicle.shortName}'s onboard AC inverter tops out at ${vehicle.maxAcKw.toFixed(1)} kW, matching a 40A charger on a 50A circuit exactly. Paying extra for a 48A or 80A unit will not speed up charging on this vehicle.`,
+    };
+  }
+  return {
+    recommendedAmps: 32,
+    recommendedKw: 7.7,
+    requiredBreakerAmps: 40,
+    wiringType: '40A circuit (NEMA 14-50 or hardwired)',
+    headline: '32A Level 2 Charger (7.7 kW on 40A Breaker)',
+    explanation: `Because the ${vehicle.shortName}'s onboard AC charger is limited to ${vehicle.maxAcKw.toFixed(1)} kW, a 32A EVSE on a 40A circuit already delivers full AC charging speed without overspending on heavier copper wire or a 60A breaker.`,
+  };
+}
+
+export function formatDuration(hours: number): string {
+  if (!Number.isFinite(hours) || hours <= 0) return '0 min';
+  const totalMinutes = Math.round(hours * 60);
+  if (totalMinutes < 60) return `${totalMinutes} min`;
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
+  return m === 0 ? `${h} hr` : `${h} hr ${m} min`;
+}
+
+export function formatCurrency(amount: number, decimals = 2): string {
+  if (!Number.isFinite(amount)) return '$0.00';
+  const abs = Math.abs(amount);
+  const formatted = abs.toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+  return amount < 0 ? `-$${formatted}` : `$${formatted}`;
+}
