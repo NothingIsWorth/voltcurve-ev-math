@@ -21,7 +21,9 @@ EV models and 50 U.S. state (+ DC) electricity rate pages.
 
 ### 1. Grid Energy & Efficiency Loss
 
-$$E_{\text{grid}} = \frac{\text{Usable\_kWh} \times (\text{SoC}_{\text{target}} - \text{SoC}_{\text{start}})}{\eta}$$
+```math
+E_{\text{grid}} = \frac{\text{Usable kWh} \times (\text{SoC}_{\text{target}} - \text{SoC}_{\text{start}})}{\eta}
+```
 
 - **Level 1 (120V AC / ~1.44 kW):** `η = 0.80` (20% total loss)
 - **Level 2 (240V AC / 32A–48A):** `η = 0.90` (10% total loss; AC input capped at `min(EVSE_kW, vehicle_max_AC_kW)`)
