@@ -212,8 +212,10 @@ export interface AnnualComparisonInput {
 export interface AnnualComparisonResult {
   weatherMultiplier: number;
   effectiveKwhPer100Mi: number;
+  annualGridKwhL1: number;
   annualGridKwhL2: number;
   annualGridKwhDc: number;
+  annualHomeL1Cost: number;
   annualHomeL2Cost: number;
   annualTouL2Cost: number;
   annualDcFastCost: number;
@@ -410,8 +412,15 @@ export function calculateChargeSession(input: ChargeSessionInput): ChargeSession
 /**
  * Calculate 1-year and 5-year EV (Home L2, Off-Peak TOU, DC Fast) vs Gas Rival costs.
  *
- * Annual EV Cost = (annualMiles / 100) * (effectiveKwhPer100Mi / eta) * kwhPrice
- * Annual Gas Cost = (annualMiles / rivalMpg) * gasPrice
+ * Per SAE J1634 / 40 CFR 600.116-12, official U.S. EPA `combE` (kWh/100 mi) is measured
+ * wall-to-wheels from a 240V Level 2 EVSE and ALREADY includes ~10% Level 2 charging losses.
+ * Therefore:
+ *   - Home Level 2: uses EPA `combE` directly (no double-counting of eta_L2)
+ *   - Home Level 1: scales by (eta_L2 / eta_L1) = 0.90 / 0.80 = 1.125x for extra L1 losses
+ *   - DC Fast:      scales by (eta_L2 / eta_DC) = 0.90 / 0.93 = 0.9677x (bypasses onboard AC rectifier)
+ *
+ * Annual EV Cost (L2) = (annualMiles / 100) * effectiveKwhPer100Mi * kwhPrice
+ * Annual Gas Cost     = (annualMiles / rivalMpg) * gasPrice
  */
 export function calculateAnnualComparison(input: AnnualComparisonInput): AnnualComparisonResult {
   const weatherMode: WeatherMode = input.weatherMode ?? 'normal';
@@ -419,9 +428,12 @@ export function calculateAnnualComparison(input: AnnualComparisonInput): AnnualC
   const effectiveKwhPer100Mi = input.epaCombKwhPer100Mi * weatherMultiplier;
 
   const dcRate = input.dcRateDollarsPerKwh ?? DEFAULT_DC_FAST_RATE_DOLLARS;
-  const annualGridKwhL2 = (input.annualMiles / 100) * (effectiveKwhPer100Mi / CHARGING_EFFICIENCY.l2);
-  const annualGridKwhDc = (input.annualMiles / 100) * (effectiveKwhPer100Mi / CHARGING_EFFICIENCY.dc);
+  // EPA combE is wall-to-wheels on 240V L2 (already includes L2 charging losses)
+  const annualGridKwhL2 = (input.annualMiles / 100) * effectiveKwhPer100Mi;
+  const annualGridKwhL1 = annualGridKwhL2 * (CHARGING_EFFICIENCY.l2 / CHARGING_EFFICIENCY.l1);
+  const annualGridKwhDc = annualGridKwhL2 * (CHARGING_EFFICIENCY.l2 / CHARGING_EFFICIENCY.dc);
 
+  const annualHomeL1Cost = annualGridKwhL1 * input.homeRateDollarsPerKwh;
   const annualHomeL2Cost = annualGridKwhL2 * input.homeRateDollarsPerKwh;
   const annualTouL2Cost = annualGridKwhL2 * input.touRateDollarsPerKwh;
   const annualDcFastCost = annualGridKwhDc * dcRate;
@@ -436,8 +448,10 @@ export function calculateAnnualComparison(input: AnnualComparisonInput): AnnualC
   return {
     weatherMultiplier,
     effectiveKwhPer100Mi,
+    annualGridKwhL1,
     annualGridKwhL2,
     annualGridKwhDc,
+    annualHomeL1Cost,
     annualHomeL2Cost,
     annualTouL2Cost,
     annualDcFastCost,

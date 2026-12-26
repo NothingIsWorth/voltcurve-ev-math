@@ -65,7 +65,7 @@ test('DC Fast charging matches OEM 10-80% time and applies realistic CV taper ab
   assert.ok(extraTop20Min > 22 && extraTop20Min < 55, `Expected realistic 80-100% taper, got ${extraTop20Min} min`);
 });
 
-test('Cold weather mode increases consumption by 1.22x (32°F) and 1.38x (14°F)', () => {
+test('Annual EPA combE avoids double-counting Level 2 loss (SAE J1634) and applies cold multipliers', () => {
   assert.equal(WEATHER_MULTIPLIERS.normal.multiplier, 1.0);
   assert.equal(WEATHER_MULTIPLIERS.cold.multiplier, 1.22);
   assert.equal(WEATHER_MULTIPLIERS.severe.multiplier, 1.38);
@@ -73,9 +73,9 @@ test('Cold weather mode increases consumption by 1.22x (32°F) and 1.38x (14°F)
   const mild = calculateAnnualComparison({
     epaCombKwhPer100Mi: 29,
     annualMiles: 13500,
-    homeRateDollarsPerKwh: 0.17,
-    touRateDollarsPerKwh: 0.11,
-    gasPricePerGallon: 3.2,
+    homeRateDollarsPerKwh: 0.3278,
+    touRateDollarsPerKwh: 0.245,
+    gasPricePerGallon: 4.59,
     rivalMpg: 30,
     weatherMode: 'normal',
   });
@@ -83,19 +83,24 @@ test('Cold weather mode increases consumption by 1.22x (32°F) and 1.38x (14°F)
   const severe = calculateAnnualComparison({
     epaCombKwhPer100Mi: 29,
     annualMiles: 13500,
-    homeRateDollarsPerKwh: 0.17,
-    touRateDollarsPerKwh: 0.11,
-    gasPricePerGallon: 3.2,
+    homeRateDollarsPerKwh: 0.3278,
+    touRateDollarsPerKwh: 0.245,
+    gasPricePerGallon: 4.59,
     rivalMpg: 30,
     weatherMode: 'severe',
   });
 
-  // Annual EV cost = (13500 / 100) * (29 / 0.90) * 0.17 = 135 * 32.2222 * 0.17 = $739.50
-  assert.ok(Math.abs(mild.annualHomeL2Cost - 739.5) < 0.01);
-  // Annual Gas cost = (13500 / 30) * 3.20 = $1440.00
-  assert.ok(Math.abs(mild.annualGasCost - 1440) < 0.01);
-  assert.ok(Math.abs(mild.annualSavingsHomeVsGas - 700.5) < 0.01);
-  assert.ok(Math.abs(mild.fiveYearSavingsHomeVsGas - 3502.5) < 0.05);
+  // Annual EV cost (L2, EPA wall-to-wheels): (13500 / 100) * 29 * 0.3278 = 3915 * 0.3278 = $1,283.337
+  assert.ok(Math.abs(mild.annualGridKwhL2 - 3915) < 1e-6);
+  assert.ok(Math.abs(mild.annualHomeL2Cost - 1283.337) < 0.01);
+  // Level 1 applies relative penalty (0.90 / 0.80 = 1.125x)
+  assert.ok(Math.abs(mild.annualGridKwhL1 - 3915 * (0.9 / 0.8)) < 1e-6);
+  // DC Fast applies relative advantage (0.90 / 0.93)
+  assert.ok(Math.abs(mild.annualGridKwhDc - 3915 * (0.9 / 0.93)) < 1e-6);
+  // Annual Gas cost = (13500 / 30) * 4.59 = $2,065.50
+  assert.ok(Math.abs(mild.annualGasCost - 2065.5) < 0.01);
+  assert.ok(Math.abs(mild.annualSavingsHomeVsGas - (2065.5 - 1283.337)) < 0.02);
+  assert.ok(Math.abs(mild.fiveYearSavingsHomeVsGas - (2065.5 - 1283.337) * 5) < 0.05);
 
   // Severe cold increases EV energy cost by exact 1.38x
   assert.ok(Math.abs(severe.annualHomeL2Cost - mild.annualHomeL2Cost * 1.38) < 0.02);

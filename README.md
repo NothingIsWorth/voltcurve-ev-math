@@ -28,6 +28,7 @@ E_{\text{grid}} = \frac{\text{Usable kWh} \times (\text{SoC}_{\text{target}} - \
 - **Level 1 (120V AC / ~1.44 kW):** `η = 0.80` (20% total loss)
 - **Level 2 (240V AC / 32A–48A):** `η = 0.90` (10% total loss; AC input capped at `min(EVSE_kW, vehicle_max_AC_kW)`)
 - **DC Fast Charging (150–350 kW):** `η = 0.93` with piecewise CV taper above 80% SoC
+- **Annual EPA `combE` Note (SAE J1634):** Official U.S. EPA `kWh/100 mi` ratings are already measured wall-to-wheels on 240V Level 2; `calculateAnnualComparison` uses EPA `combE` directly for Level 2 (preventing double-counting), applying only the relative efficiency factor `0.90 / 0.80` for Level 1 and `0.90 / 0.93` for DC Fast.
 
 ### 2. Cold-Weather Consumption Multipliers
 
