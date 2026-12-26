@@ -10,6 +10,8 @@ import {
   formatCurrency,
   formatDuration,
   recommendHomeCharger,
+  roundUsd,
+  validateSocRange,
 } from './evMath.ts';
 
 test('Grid-to-battery charging efficiencies match engineering spec (L1=0.80, L2=0.90, DC=0.93)', () => {
@@ -124,6 +126,32 @@ test('Formatting helpers render clean duration and USD currency', () => {
   assert.equal(formatDuration(0.45), '27 min');
   assert.equal(formatDuration(2.5), '2 hr 30 min');
   assert.equal(formatDuration(4.0), '4 hr');
+  assert.equal(roundUsd(12.345), 12.35);
   assert.equal(formatCurrency(1234.5), '$1,234.50');
   assert.equal(formatCurrency(-42.1), '-$42.10');
+});
+
+test('SoC clamping (0-100) and strict start >= end rejection', () => {
+  assert.deepEqual(validateSocRange(-10, 120), { start: 0, end: 100 });
+  assert.throws(() => validateSocRange(80, 80), RangeError);
+  assert.throws(() => validateSocRange(90, 20), RangeError);
+  assert.throws(() => calculateGridEnergyKwh(75, 50, 50, 'l2'), RangeError);
+  assert.throws(() => calculateDcChargeMinutes(75, 85, 80, 27), RangeError);
+});
+
+test('DC Fast exposes two-segment time breakdown (timeTo80Minutes + timeAbove80Minutes)', () => {
+  const dc = calculateChargeSession({
+    usableBatteryKwh: 75,
+    startSocPct: 10,
+    endSocPct: 100,
+    level: 'dc',
+    evsePowerKw: 250,
+    vehicleMaxAcKw: 11.5,
+    vehicleMaxDcKw: 250,
+    dc10To80Min: 27,
+    rateDollarsPerKwh: 0.44,
+  });
+  assert.ok(dc.timeTo80Minutes !== undefined && Math.abs(dc.timeTo80Minutes - 27) < 0.05);
+  assert.ok(dc.timeAbove80Minutes !== undefined && dc.timeAbove80Minutes > 22);
+  assert.ok(Math.abs((dc.timeTo80Minutes! + dc.timeAbove80Minutes!) - dc.chargeMinutes) < 1e-6);
 });

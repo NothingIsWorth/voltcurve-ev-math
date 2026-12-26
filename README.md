@@ -26,15 +26,16 @@ E_{\text{grid}} = \frac{\text{Usable kWh} \times (\text{SoC}_{\text{target}} - \
 ```
 
 - **Level 1 (120V AC / ~1.44 kW):** `η = 0.80` (20% total loss)
-- **Level 2 (240V AC / 32A–48A):** `η = 0.90` (10% total loss; AC input capped at `min(EVSE_kW, vehicle_max_AC_kW)`)
-- **DC Fast Charging (150–350 kW):** `η = 0.93` with piecewise CV taper above 80% SoC
+- **Level 2 (240V AC / 32A–48A):** `η = 0.90` (10% total loss; both `P_EVSE` and `P_vehicle_max_AC` follow the **SAE J1772 grid-side AC input convention**, so battery-side power is `min(P_EVSE, P_vehicle_max_AC) × η`)
+- **DC Fast Charging (150–350 kW):** `η = 0.93` with a two-segment CV taper above 80% SoC (`timeTo80Minutes` + `timeAbove80Minutes` reported separately)
 - **Annual EPA `combE` Note (SAE J1634):** Official U.S. EPA `kWh/100 mi` ratings are already measured wall-to-wheels on 240V Level 2; `calculateAnnualComparison` uses EPA `combE` directly for Level 2 (preventing double-counting), applying only the relative efficiency factor `0.90 / 0.80` for Level 1 and `0.90 / 0.93` for DC Fast.
+- **Input Validation & Monetary Rounding:** SoC inputs are clamped to `0–100` with strict `RangeError` rejection if `start >= end`; intermediate values stay full floating-point and currency is rounded once at final display (`roundUsd` / `formatCurrency`).
 
 ### 2. Cold-Weather Consumption Multipliers
 
 - **68°F / 20°C (Normal):** `1.00×`
-- **32°F / 0°C (Freezing):** `1.22×` (~18% range reduction)
-- **14°F / −10°C (Deep Winter):** `1.38×` (~28% range reduction)
+- **32°F / 0°C (Freezing):** `1.22×` (~18% range reduction — aligns with [Recurrent Auto's 10,000+ EV Winter Range Study](https://www.recurrentauto.com/research/winter-ev-range-loss))
+- **14°F / −10°C (Deep Winter):** `1.38×` (~28% range reduction — grounded in [NAF / Motor.no El Prix Winter Tests](https://www.naf.no/elbil/elprix) and [AAA 2019 Cold-Weather EV Range Testing](https://newsroom.aaa.com/2019/02/cold-weather-reduces-electric-vehicle-range/))
 
 ## Quick Usage
 

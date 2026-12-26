@@ -1,14 +1,26 @@
 /**
  * Single Source of Truth EV Charging Cost, Time & Gas Savings Engineering Engine.
  *
- * Physics & Standards:
- * - Level 1 (120V / 12A continuous = 1.44 kW): eta = 0.80 (20% grid-to-battery loss)
- * - Level 2 (240V / 16A-80A = 3.84-19.2 kW):   eta = 0.90 (10% grid-to-battery loss)
- * - DC Fast Charging (50-350 kW):              eta = 0.93 (7% energy conversion loss) + 80-100% CV taper
- * - Cold Weather Mode:
- *     normal (68°F / 20°C): 1.00x consumption
- *     cold   (32°F /  0°C): 1.22x consumption (~18% range drop)
- *     severe (14°F / -10°C): 1.38x consumption (~28% range drop)
+ * Physics, Standards & Conventions:
+ * - Grid-to-Battery Charging Efficiency (eta):
+ *     Level 1 (120V / 12A continuous = 1.44 kW): eta = 0.80 (20% grid-to-battery loss)
+ *     Level 2 (240V / 16A-80A = 3.84-19.2 kW):   eta = 0.90 (10% grid-to-battery loss)
+ *     DC Fast Charging (50-350 kW):              eta = 0.93 (7% energy transfer loss) + 80-100% CV taper
+ * - AC Power Limit Convention (Grid-Side AC Input):
+ *     Both P_EVSE and P_vehicle_max_AC follow SAE J1772 grid-side AC input power
+ *     (e.g., 48A * 240V = 11.52 kW). Battery-side power is min(P_EVSE, P_vehicle_max_AC) * eta.
+ *     (If an OEM spec sheet reports DC battery-side onboard output instead of AC input,
+ *     divide that spec by eta_L2 before passing as vehicleMaxAcKw.)
+ * - Annual EPA combE (SAE J1634 / 40 CFR 600.116-12):
+ *     Official U.S. EPA kWh/100 mi is measured wall-to-wheels at a 240V L2 outlet and
+ *     ALREADY embeds L2 charging losses. Annual L2 cost uses combE directly (no double-counting).
+ * - Cold Weather Consumption Multipliers (Empirical Sources):
+ *     normal (68°F /  20°C): 1.00x baseline
+ *     cold   (32°F /   0°C): 1.22x (~18% range loss; Recurrent Auto 10,000+ EV fleet winter study & AAA)
+ *     severe (14°F / -10°C): 1.38x (~28% range loss; AAA 20°F HVAC study & NAF/Motor.no El Prix winter tests)
+ * - Monetary Rounding:
+ *     All intermediate energy, duration, and dollar calculations retain full IEEE-754 precision;
+ *     monetary rounding (roundUsd / formatCurrency) is applied strictly once at final presentation.
  */
 
 export type WeatherMode = 'normal' | 'cold' | 'severe';
@@ -190,6 +202,8 @@ export interface ChargeSessionResult {
   milesAdded: number;
   costPer100MiDollars: number;
   taperApplied: boolean;
+  timeTo80Minutes?: number;
+  timeAbove80Minutes?: number;
   dcSegmentMinutes?: {
     below10: number;
     from10To80: number;
@@ -250,8 +264,23 @@ export function clampSoc(pct: number): number {
 }
 
 /**
+ * Clamp start/end SoC to [0, 100] and reject invalid ranges where start >= end.
+ */
+export function validateSocRange(startSocPct: number, endSocPct: number): { start: number; end: number } {
+  const start = clampSoc(startSocPct);
+  const end = clampSoc(endSocPct);
+  if (start >= end) {
+    throw new RangeError(
+      `Invalid SoC range: startSocPct (${start}%) must be strictly less than endSocPct (${end}%) after clamping to 0–100.`
+    );
+  }
+  return { start, end };
+}
+
+/**
  * Exact grid energy drawn including grid-to-battery charging loss:
  *   E_grid = (Usable_kWh * (SoC_target - SoC_start)) / eta
+ * Clamps SoC to 0–100 and rejects start >= end.
  */
 export function calculateGridEnergyKwh(
   usableBatteryKwh: number,
@@ -259,8 +288,7 @@ export function calculateGridEnergyKwh(
   endSocPct: number,
   level: ChargerLevel
 ): { batteryKwh: number; gridKwh: number; lossKwh: number; efficiency: number; deltaSoc: number } {
-  const s = clampSoc(startSocPct);
-  const e = Math.max(s, clampSoc(endSocPct));
+  const { start: s, end: e } = validateSocRange(startSocPct, endSocPct);
   const deltaSoc = (e - s) / 100;
   const efficiency = CHARGING_EFFICIENCY[level];
   const batteryKwh = usableBatteryKwh * deltaSoc;
@@ -270,8 +298,9 @@ export function calculateGridEnergyKwh(
 }
 
 /**
- * Compute DC Fast charging time with realistic CV taper above 80% SoC.
+ * Compute DC Fast charging time with realistic two-stage CV taper above 80% SoC.
  * Anchored directly to the vehicle's official 10-80% DC fast charge time.
+ * Clamps SoC to 0–100 and rejects start >= end.
  */
 export function calculateDcChargeMinutes(
   usableBatteryKwh: number,
@@ -282,15 +311,18 @@ export function calculateDcChargeMinutes(
   vehicleMaxDcKw = 250
 ): {
   totalMinutes: number;
+  timeTo80Minutes: number;
+  timeAbove80Minutes: number;
   avgEffectiveKw: number;
   taperApplied: boolean;
   segments: { below10: number; from10To80: number; from80To90: number; from90To100: number };
 } {
-  const s = clampSoc(startSocPct);
-  const e = Math.max(s, clampSoc(endSocPct));
-  if (e <= s || usableBatteryKwh <= 0) {
+  const { start: s, end: e } = validateSocRange(startSocPct, endSocPct);
+  if (usableBatteryKwh <= 0) {
     return {
       totalMinutes: 0,
+      timeTo80Minutes: 0,
+      timeAbove80Minutes: 0,
       avgEffectiveKw: 0,
       taperApplied: false,
       segments: { below10: 0, from10To80: 0, from80To90: 0, from90To100: 0 },
@@ -326,12 +358,16 @@ export function calculateDcChargeMinutes(
   const min80To90 = seg80To90Frac > 0 ? ((usableBatteryKwh * seg80To90Frac) / speed80To90) * 60 : 0;
   const min90To100 = seg90To100Frac > 0 ? ((usableBatteryKwh * seg90To100Frac) / speed90To100) * 60 : 0;
 
-  const totalMinutes = min0To10 + min10To80 + min80To90 + min90To100;
+  const timeTo80Minutes = min0To10 + min10To80;
+  const timeAbove80Minutes = min80To90 + min90To100;
+  const totalMinutes = timeTo80Minutes + timeAbove80Minutes;
   const totalBattKwh = usableBatteryKwh * ((e - s) / 100);
   const avgEffectiveKw = totalMinutes > 0 ? totalBattKwh / (totalMinutes / 60) : 0;
 
   return {
     totalMinutes,
+    timeTo80Minutes,
+    timeAbove80Minutes,
     avgEffectiveKw,
     taperApplied: e > 80,
     segments: {
@@ -361,6 +397,8 @@ export function calculateChargeSession(input: ChargeSessionInput): ChargeSession
   let chargeHours = 0;
   let chargeMinutes = 0;
   let taperApplied = false;
+  let timeTo80Minutes: number | undefined = undefined;
+  let timeAbove80Minutes: number | undefined = undefined;
   let dcSegmentMinutes: ChargeSessionResult['dcSegmentMinutes'] = undefined;
 
   if (input.level === 'dc') {
@@ -376,16 +414,20 @@ export function calculateChargeSession(input: ChargeSessionInput): ChargeSession
     chargeHours = dc.totalMinutes / 60;
     effectivePowerKw = dc.avgEffectiveKw;
     taperApplied = dc.taperApplied;
+    timeTo80Minutes = dc.timeTo80Minutes;
+    timeAbove80Minutes = dc.timeAbove80Minutes;
     dcSegmentMinutes = dc.segments;
   } else {
-    // AC charging: P_effective = min(P_evse, P_vehicle_max_AC)
-    // t_AC = (Usable_kWh * deltaSoC) / (P_effective * eta)
+    // AC charging (grid-side AC input convention per SAE J1772):
+    // P_effective_AC = min(P_evse, P_vehicle_max_AC)
+    // t_AC = (Usable_kWh * deltaSoC) / (P_effective_AC * eta)
     effectivePowerKw = Math.min(input.evsePowerKw, input.vehicleMaxAcKw);
     isAcCappedByVehicle = input.evsePowerKw > input.vehicleMaxAcKw + 0.05;
     chargeHours = effectivePowerKw > 0 ? (input.usableBatteryKwh * deltaSoc) / (effectivePowerKw * efficiency) : 0;
     chargeMinutes = chargeHours * 60;
   }
 
+  // Keep full floating-point precision through all arithmetic; round money once at presentation.
   const totalCostDollars = gridKwh * input.rateDollarsPerKwh;
   const effectiveFullRangeMi = (input.epaRangeMi ?? 300) / weatherMult;
   const milesAdded = effectiveFullRangeMi * deltaSoc;
@@ -405,6 +447,8 @@ export function calculateChargeSession(input: ChargeSessionInput): ChargeSession
     milesAdded,
     costPer100MiDollars,
     taperApplied,
+    timeTo80Minutes,
+    timeAbove80Minutes,
     dcSegmentMinutes,
   };
 }
@@ -525,12 +569,20 @@ export function formatDuration(hours: number): string {
   return m === 0 ? `${h} hr` : `${h} hr ${m} min`;
 }
 
+/** Round monetary output once at the end to exact decimal places (default 2 cents). */
+export function roundUsd(amount: number, decimals = 2): number {
+  if (!Number.isFinite(amount)) return 0;
+  const factor = 10 ** decimals;
+  return Math.round((amount + Number.EPSILON) * factor) / factor;
+}
+
 export function formatCurrency(amount: number, decimals = 2): string {
   if (!Number.isFinite(amount)) return '$0.00';
-  const abs = Math.abs(amount);
+  const rounded = roundUsd(amount, decimals);
+  const abs = Math.abs(rounded);
   const formatted = abs.toLocaleString('en-US', {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   });
-  return amount < 0 ? `-$${formatted}` : `$${formatted}`;
+  return rounded < 0 ? `-$${formatted}` : `$${formatted}`;
 }
