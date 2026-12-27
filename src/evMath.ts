@@ -188,13 +188,23 @@ export interface ChargeSessionInput {
   weatherMode?: WeatherMode;
 }
 
+export const DC_TAPER_FRACTIONS = {
+  from80To90: 0.38,
+  from90To100: 0.17,
+  cap80To90Kw: 55,
+  cap90To100Kw: 25,
+} as const;
+
 export interface ChargeSessionResult {
   deltaSocFraction: number;
   efficiency: number;
   batteryKwhAdded: number;
   gridKwhDrawn: number;
   energyLostKwh: number;
+  /** Grid-side AC input kW for L1/L2, or average battery-side DC kW for DC Fast. */
   effectivePowerKw: number;
+  /** Net battery-side charging power (kW): effectivePowerKw * eta for AC; avg DC battery kW for DC Fast. */
+  batteryPowerKw: number;
   isAcCappedByVehicle: boolean;
   chargeHours: number;
   chargeMinutes: number;
@@ -204,6 +214,12 @@ export interface ChargeSessionResult {
   taperApplied: boolean;
   timeTo80Minutes?: number;
   timeAbove80Minutes?: number;
+  dcTaperSummary?: {
+    fraction80To90: number;
+    fraction90To100: number;
+    plateauCRate: number;
+    above80AvgCRate: number;
+  };
   dcSegmentMinutes?: {
     below10: number;
     from10To80: number;
@@ -315,6 +331,12 @@ export function calculateDcChargeMinutes(
   timeAbove80Minutes: number;
   avgEffectiveKw: number;
   taperApplied: boolean;
+  taperSummary: {
+    fraction80To90: number;
+    fraction90To100: number;
+    plateauCRate: number;
+    above80AvgCRate: number;
+  };
   segments: { below10: number; from10To80: number; from80To90: number; from90To100: number };
 } {
   const { start: s, end: e } = validateSocRange(startSocPct, endSocPct);
@@ -325,6 +347,12 @@ export function calculateDcChargeMinutes(
       timeAbove80Minutes: 0,
       avgEffectiveKw: 0,
       taperApplied: false,
+      taperSummary: {
+        fraction80To90: DC_TAPER_FRACTIONS.from80To90,
+        fraction90To100: DC_TAPER_FRACTIONS.from90To100,
+        plateauCRate: 0,
+        above80AvgCRate: 0,
+      },
       segments: { below10: 0, from10To80: 0, from80To90: 0, from90To100: 0 },
     };
   }
@@ -349,9 +377,9 @@ export function calculateDcChargeMinutes(
   // Segment average speeds (battery-side kW)
   const speed0To10 = plateauKw * 0.85;
   const speed10To80 = plateauKw;
-  // Realistic lithium-ion CV taper above 80% SoC
-  const speed80To90 = Math.min(plateauKw * 0.38, 55);
-  const speed90To100 = Math.min(plateauKw * 0.17, 25);
+  // Realistic lithium-ion CV taper above 80% SoC (38% plateau 80-90%, 17% plateau 90-100%)
+  const speed80To90 = Math.min(plateauKw * DC_TAPER_FRACTIONS.from80To90, DC_TAPER_FRACTIONS.cap80To90Kw);
+  const speed90To100 = Math.min(plateauKw * DC_TAPER_FRACTIONS.from90To100, DC_TAPER_FRACTIONS.cap90To100Kw);
 
   const min0To10 = seg0To10Frac > 0 ? ((usableBatteryKwh * seg0To10Frac) / speed0To10) * 60 : 0;
   const min10To80 = seg10To80Frac > 0 ? ((usableBatteryKwh * seg10To80Frac) / speed10To80) * 60 : 0;
@@ -364,12 +392,23 @@ export function calculateDcChargeMinutes(
   const totalBattKwh = usableBatteryKwh * ((e - s) / 100);
   const avgEffectiveKw = totalMinutes > 0 ? totalBattKwh / (totalMinutes / 60) : 0;
 
+  const above80Frac = seg80To90Frac + seg90To100Frac;
+  const above80AvgKw = timeAbove80Minutes > 0 ? (usableBatteryKwh * above80Frac) / (timeAbove80Minutes / 60) : 0;
+  const plateauCRate = plateauKw / usableBatteryKwh;
+  const above80AvgCRate = above80AvgKw / usableBatteryKwh;
+
   return {
     totalMinutes,
     timeTo80Minutes,
     timeAbove80Minutes,
     avgEffectiveKw,
     taperApplied: e > 80,
+    taperSummary: {
+      fraction80To90: DC_TAPER_FRACTIONS.from80To90,
+      fraction90To100: DC_TAPER_FRACTIONS.from90To100,
+      plateauCRate,
+      above80AvgCRate,
+    },
     segments: {
       below10: min0To10,
       from10To80: min10To80,
@@ -393,12 +432,14 @@ export function calculateChargeSession(input: ChargeSessionInput): ChargeSession
   );
 
   let effectivePowerKw = 0;
+  let batteryPowerKw = 0;
   let isAcCappedByVehicle = false;
   let chargeHours = 0;
   let chargeMinutes = 0;
   let taperApplied = false;
   let timeTo80Minutes: number | undefined = undefined;
   let timeAbove80Minutes: number | undefined = undefined;
+  let dcTaperSummary: ChargeSessionResult['dcTaperSummary'] = undefined;
   let dcSegmentMinutes: ChargeSessionResult['dcSegmentMinutes'] = undefined;
 
   if (input.level === 'dc') {
@@ -413,17 +454,21 @@ export function calculateChargeSession(input: ChargeSessionInput): ChargeSession
     chargeMinutes = dc.totalMinutes;
     chargeHours = dc.totalMinutes / 60;
     effectivePowerKw = dc.avgEffectiveKw;
+    batteryPowerKw = dc.avgEffectiveKw;
     taperApplied = dc.taperApplied;
     timeTo80Minutes = dc.timeTo80Minutes;
     timeAbove80Minutes = dc.timeAbove80Minutes;
+    dcTaperSummary = dc.taperSummary;
     dcSegmentMinutes = dc.segments;
   } else {
     // AC charging (grid-side AC input convention per SAE J1772):
     // P_effective_AC = min(P_evse, P_vehicle_max_AC)
-    // t_AC = (Usable_kWh * deltaSoC) / (P_effective_AC * eta)
+    // P_battery = P_effective_AC * eta
+    // t_AC = (Usable_kWh * deltaSoC) / P_battery
     effectivePowerKw = Math.min(input.evsePowerKw, input.vehicleMaxAcKw);
+    batteryPowerKw = effectivePowerKw * efficiency;
     isAcCappedByVehicle = input.evsePowerKw > input.vehicleMaxAcKw + 0.05;
-    chargeHours = effectivePowerKw > 0 ? (input.usableBatteryKwh * deltaSoc) / (effectivePowerKw * efficiency) : 0;
+    chargeHours = batteryPowerKw > 0 ? (input.usableBatteryKwh * deltaSoc) / batteryPowerKw : 0;
     chargeMinutes = chargeHours * 60;
   }
 
@@ -440,6 +485,7 @@ export function calculateChargeSession(input: ChargeSessionInput): ChargeSession
     gridKwhDrawn: gridKwh,
     energyLostKwh: lossKwh,
     effectivePowerKw,
+    batteryPowerKw,
     isAcCappedByVehicle,
     chargeHours,
     chargeMinutes,
@@ -449,6 +495,7 @@ export function calculateChargeSession(input: ChargeSessionInput): ChargeSession
     taperApplied,
     timeTo80Minutes,
     timeAbove80Minutes,
+    dcTaperSummary,
     dcSegmentMinutes,
   };
 }

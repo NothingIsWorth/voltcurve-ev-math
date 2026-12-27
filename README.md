@@ -26,8 +26,8 @@ E_{\text{grid}} = \frac{\text{Usable kWh} \times (\text{SoC}_{\text{target}} - \
 ```
 
 - **Level 1 (120V AC / ~1.44 kW):** `η = 0.80` (20% total loss)
-- **Level 2 (240V AC / 32A–48A):** `η = 0.90` (10% total loss; both `P_EVSE` and `P_vehicle_max_AC` follow the **SAE J1772 grid-side AC input convention**, so battery-side power is `min(P_EVSE, P_vehicle_max_AC) × η`)
-- **DC Fast Charging (150–350 kW):** `η = 0.93` with a two-segment CV taper above 80% SoC (`timeTo80Minutes` + `timeAbove80Minutes` reported separately)
+- **Level 2 (240V AC / 32A–48A):** `η = 0.90` (10% total loss; both `P_EVSE` and `P_vehicle_max_AC` follow the **SAE J1772 grid-side AC input convention**, so battery-side power is `min(P_EVSE, P_vehicle_max_AC) × η` — pinned by boundary unit test: `32A EVSE (7.68 kW)` + `48A OBC (11.52 kW)` = `6.912 kW` battery-side)
+- **DC Fast Charging (150–350 kW):** `η = 0.93` with a two-segment CV taper above 80% SoC (`38%` of plateau 80–90% capped at 55 kW, `17%` of plateau 90–100% capped at 25 kW), exposing `timeTo80Minutes`, `timeAbove80Minutes`, and implied above-80% `C-rate` (`dcTaperSummary.above80AvgCRate`)
 - **Annual EPA `combE` Note (SAE J1634):** Official U.S. EPA `kWh/100 mi` ratings are already measured wall-to-wheels on 240V Level 2; `calculateAnnualComparison` uses EPA `combE` directly for Level 2 (preventing double-counting), applying only the relative efficiency factor `0.90 / 0.80` for Level 1 and `0.90 / 0.93` for DC Fast.
 - **Input Validation & Monetary Rounding:** SoC inputs are clamped to `0–100` with strict `RangeError` rejection if `start >= end`; intermediate values stay full floating-point and currency is rounded once at final display (`roundUsd` / `formatCurrency`).
 

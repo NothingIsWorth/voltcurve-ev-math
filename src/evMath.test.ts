@@ -139,7 +139,7 @@ test('SoC clamping (0-100) and strict start >= end rejection', () => {
   assert.throws(() => calculateDcChargeMinutes(75, 85, 80, 27), RangeError);
 });
 
-test('DC Fast exposes two-segment time breakdown (timeTo80Minutes + timeAbove80Minutes)', () => {
+test('DC Fast exposes two-segment time breakdown (timeTo80Minutes + timeAbove80Minutes) and taper C-rate', () => {
   const dc = calculateChargeSession({
     usableBatteryKwh: 75,
     startSocPct: 10,
@@ -154,4 +154,45 @@ test('DC Fast exposes two-segment time breakdown (timeTo80Minutes + timeAbove80M
   assert.ok(dc.timeTo80Minutes !== undefined && Math.abs(dc.timeTo80Minutes - 27) < 0.05);
   assert.ok(dc.timeAbove80Minutes !== undefined && dc.timeAbove80Minutes > 22);
   assert.ok(Math.abs((dc.timeTo80Minutes! + dc.timeAbove80Minutes!) - dc.chargeMinutes) < 1e-6);
+  assert.ok(dc.dcTaperSummary !== undefined);
+  assert.equal(dc.dcTaperSummary!.fraction80To90, 0.38);
+  assert.equal(dc.dcTaperSummary!.fraction90To100, 0.17);
+  // Above-80% average C-rate for 75 kWh Model Y (27m 10-80%) sits near ~0.37C
+  assert.ok(dc.dcTaperSummary!.above80AvgCRate > 0.3 && dc.dcTaperSummary!.above80AvgCRate < 0.45);
+});
+
+test('AC-limit boundary test: 32A EVSE (7.68 kW) with 48A OBC (11.52 kW) pins exact battery-side kW', () => {
+  // Grid-side AC input convention (SAE J1772):
+  // P_effective_AC = min(7.68 kW, 11.52 kW) = 7.68 kW (EVSE-limited, not OBC-capped)
+  // Expected battery-side DC power = 7.68 kW * 0.90 = 6.912 kW
+  const evseLimited = calculateChargeSession({
+    usableBatteryKwh: 75,
+    startSocPct: 20,
+    endSocPct: 80,
+    level: 'l2',
+    evsePowerKw: 7.68,     // 32A @ 240V AC
+    vehicleMaxAcKw: 11.52, // 48A @ 240V AC OBC
+    rateDollarsPerKwh: 0.18,
+  });
+
+  assert.equal(evseLimited.isAcCappedByVehicle, false);
+  assert.ok(Math.abs(evseLimited.effectivePowerKw - 7.68) < 1e-9);
+  assert.ok(Math.abs(evseLimited.batteryPowerKw - 6.912) < 1e-9);
+  // 45 kWh added / 6.912 kW = 6.510416666... hours
+  assert.ok(Math.abs(evseLimited.chargeHours - 45 / 6.912) < 1e-9);
+
+  // Symmetric opposite boundary: 48A EVSE (11.52 kW) into 32A OBC (7.68 kW) -> identical 6.912 kW battery-side
+  const obcLimited = calculateChargeSession({
+    usableBatteryKwh: 75,
+    startSocPct: 20,
+    endSocPct: 80,
+    level: 'l2',
+    evsePowerKw: 11.52,
+    vehicleMaxAcKw: 7.68,
+    rateDollarsPerKwh: 0.18,
+  });
+
+  assert.equal(obcLimited.isAcCappedByVehicle, true);
+  assert.ok(Math.abs(obcLimited.batteryPowerKw - 6.912) < 1e-9);
+  assert.ok(Math.abs(obcLimited.chargeHours - evseLimited.chargeHours) < 1e-9);
 });
