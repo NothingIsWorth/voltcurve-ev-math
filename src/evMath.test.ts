@@ -7,8 +7,10 @@ import {
   calculateChargeSession,
   calculateDcChargeMinutes,
   calculateGridEnergyKwh,
+  formatCentsPerKwh,
   formatCurrency,
   formatDuration,
+  formatGasPrice,
   recommendHomeCharger,
   roundUsd,
   validateSocRange,
@@ -122,13 +124,15 @@ test('Home charger recommendation matches NEC 125% breaker sizing rules', () => 
   assert.equal(rec80.requiredBreakerAmps, 100);
 });
 
-test('Formatting helpers render clean duration and USD currency', () => {
+test('Formatting helpers render clean duration, USD currency, and energy units', () => {
   assert.equal(formatDuration(0.45), '27 min');
   assert.equal(formatDuration(2.5), '2 hr 30 min');
   assert.equal(formatDuration(4.0), '4 hr');
   assert.equal(roundUsd(12.345), 12.35);
   assert.equal(formatCurrency(1234.5), '$1,234.50');
   assert.equal(formatCurrency(-42.1), '-$42.10');
+  assert.equal(formatCentsPerKwh(32.78), '32.78¢/kWh');
+  assert.equal(formatGasPrice(4.59), '$4.59/gal');
 });
 
 test('SoC clamping (0-100) and strict start >= end rejection', () => {

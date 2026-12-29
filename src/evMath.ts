@@ -633,3 +633,13 @@ export function formatCurrency(amount: number, decimals = 2): string {
   });
   return rounded < 0 ? `-$${formatted}` : `$${formatted}`;
 }
+
+export function formatCentsPerKwh(cents: number, decimals = 2): string {
+  if (!Number.isFinite(cents)) return '0.00¢/kWh';
+  return `${cents.toFixed(decimals)}¢/kWh`;
+}
+
+export function formatGasPrice(dollarsPerGallon: number): string {
+  if (!Number.isFinite(dollarsPerGallon)) return '$0.00/gal';
+  return `${formatCurrency(dollarsPerGallon, 2)}/gal`;
+}
