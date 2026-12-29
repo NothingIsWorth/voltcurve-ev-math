@@ -4,8 +4,8 @@ Open-source TypeScript math library for calculating real-world U.S. electric veh
 charging costs, Level 1 / Level 2 / DC Fast charging durations, grid-to-battery efficiency
 losses, winter cold-weather penalties, and 1-year / 5-year gasoline savings.
 
-**Live Calculator & 50-State Dataset:** https://voltcurve.com  
-**Full Engineering Methodology:** https://voltcurve.com/methodology  
+**Live Calculator & 50-State Dataset:** https://voltcurve.com/  
+**Full Engineering Methodology:** https://voltcurve.com/methodology/  
 **Machine-Readable 50-State JSON:** https://voltcurve.com/data/states-summary.json
 
 ## Why This Exists
@@ -27,7 +27,7 @@ E_{\text{grid}} = \frac{\text{Usable kWh} \times (\text{SoC}_{\text{target}} - \
 
 - **Level 1 (120V AC / ~1.44 kW):** `η = 0.80` (20% total loss)
 - **Level 2 (240V AC / 32A–48A):** `η = 0.90` (10% total loss; both `P_EVSE` and `P_vehicle_max_AC` follow the **SAE J1772 grid-side AC input convention**, so battery-side power is `min(P_EVSE, P_vehicle_max_AC) × η` — pinned by boundary unit test: `32A EVSE (7.68 kW)` + `48A OBC (11.52 kW)` = `6.912 kW` battery-side)
-- **DC Fast Charging (150–350 kW):** `η = 0.93` with a two-segment CV taper above 80% SoC (`38%` of plateau 80–90% capped at 55 kW, `17%` of plateau 90–100% capped at 25 kW), exposing `timeTo80Minutes`, `timeAbove80Minutes`, and implied above-80% `C-rate` (`dcTaperSummary.above80AvgCRate`)
+- **DC Fast Charging (150–350 kW):** `η = 0.93` with a two-segment CV **power** taper above 80% SoC (applied to battery-side power, not duration: `38%` of plateau power 80–90% capped at 55 kW, `17%` of plateau power 90–100% capped at 25 kW, computed against each vehicle's `usableBatteryKwh`), exposing `timeTo80Minutes`, `timeAbove80Minutes`, and implied above-80% `C-rate` (`dcTaperSummary.above80AvgCRate`)
 - **Annual EPA `combE` Note (SAE J1634):** Official U.S. EPA `kWh/100 mi` ratings are already measured wall-to-wheels on 240V Level 2; `calculateAnnualComparison` uses EPA `combE` directly for Level 2 (preventing double-counting), applying only the relative efficiency factor `0.90 / 0.80` for Level 1 and `0.90 / 0.93` for DC Fast.
 - **Input Validation & Monetary Rounding:** SoC inputs are clamped to `0–100` with strict `RangeError` rejection if `start >= end`; intermediate values stay full floating-point and currency is rounded once at final display (`roundUsd` / `formatCurrency`).
 
@@ -74,7 +74,7 @@ Live state and vehicle pages on [VoltCurve](https://voltcurve.com) combine:
 - **U.S. EPA FuelEconomy.gov** (`vehicles.csv.zip`) — official EV efficiency (`kWh/100 mi`), MPGe, and EPA range
 - **U.S. Energy Information Administration (EIA) API v2** — monthly state residential electricity rates (`¢/kWh`, `sectorid=RES`) and weekly retail regular gasoline prices (`$/gal`)
 
-Explore by state ([California](https://voltcurve.com/states/california), [Texas](https://voltcurve.com/states/texas), [Illinois](https://voltcurve.com/states/illinois), [all 50 states](https://voltcurve.com/states)) or by model ([Tesla Model Y](https://voltcurve.com/cars/tesla-model-y), [Hyundai Ioniq 5](https://voltcurve.com/cars/hyundai-ioniq-5), [all 40 EVs](https://voltcurve.com/cars)).
+Explore by state ([California](https://voltcurve.com/states/california/), [Texas](https://voltcurve.com/states/texas/), [Illinois](https://voltcurve.com/states/illinois/), [all 50 states](https://voltcurve.com/states/)) or by model ([Tesla Model Y](https://voltcurve.com/cars/tesla-model-y/), [Hyundai Ioniq 5](https://voltcurve.com/cars/hyundai-ioniq-5/), [all 40 EVs](https://voltcurve.com/cars/)).
 
 ## License
 

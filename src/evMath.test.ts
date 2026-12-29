@@ -176,8 +176,9 @@ test('AC-limit boundary test: 32A EVSE (7.68 kW) with 48A OBC (11.52 kW) pins ex
   });
 
   assert.equal(evseLimited.isAcCappedByVehicle, false);
-  assert.ok(Math.abs(evseLimited.effectivePowerKw - 7.68) < 1e-9);
-  assert.ok(Math.abs(evseLimited.batteryPowerKw - 6.912) < 1e-9);
+  // Locks min() direction: 32A EVSE (7.68 kW) MUST govern over 48A OBC (11.52 kW) -> 6.912 kW, not 10.368 kW
+  assert.equal(evseLimited.effectivePowerKw, Math.min(7.68, 11.52));
+  assert.ok(Math.abs(evseLimited.batteryPowerKw - 6.912) < 1e-9 && evseLimited.batteryPowerKw < 11.52 * 0.9);
   // 45 kWh added / 6.912 kW = 6.510416666... hours
   assert.ok(Math.abs(evseLimited.chargeHours - 45 / 6.912) < 1e-9);
 
